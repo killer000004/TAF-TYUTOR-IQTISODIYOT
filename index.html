@@ -5743,6 +5743,9 @@
                 if (!it.group) { it.group = String(dbr[5] || '').split(' / ').pop().trim(); if (it.group) it.notes.push('guruh bazadan'); }
                 // Xatdagi manzil — TUG'ILGAN JOYI (Students, H ustun)
                 if (!it.addr && ogohClean(dbr[7]) && ogohClean(dbr[7]) !== '-') { it.addr = ogohClean(dbr[7]); it.notes.push("tug'ilgan joyi bazadan"); }
+                // Ota-onaning Telegram chat ID'si — Students, Q ustun (17-ustun)
+                const dbTg = ogohClean(dbr[16]);
+                if (/^-?\d+$/.test(dbTg)) it.tgId = dbTg;
             }
             const gi = ginfo[it.group];
             if (gi) {
@@ -5989,31 +5992,35 @@
         }
     }
 
-    // ===== Telegram orqali yuborish (Apps Script orqali) =====
-    // Apps Script veb-ilova URL'i va sayt kaliti (Apps Script'dagi SITE_KALITI bilan bir xil bo'lishi kerak)
-    const APPS_SCRIPT_URL = "https://script.google.com/macros/s/AKfycbxUHXU1zeCUpIrVRC72t8OyrQIvfrzfcAfL8va_oGu75Z09FA1twUgLxgKXY7xpf0jl/exec";
-    const SITE_KALITI = "maktab-6edca7eae7e80192";
+    // ===== Telegram orqali yuborish (backendsiz — to'g'ridan-to'g'ri Telegram Bot API) =====
+    // DIQQAT: token HTML ichida ochiq turadi — faylni ochgan har kim uni ko'ra oladi.
+    const TG_BOT_TOKEN = '9177057598:AAFb_0e3aiLVy8ioetnV37SswTsb7toq1U0';      // @BotFather bergan token: '123456789:AA...'
+    // TEST rejimi: shu yerga o'z chat ID'ingizni yozsangiz, BARCHA xatlar faqat shu ID'ga boradi.
+    // Haqiqiy yuborish uchun bo'sh qoldiring — shunda Students sheet, Q ustundagi (telegram_id) ID'ga boradi.
+    const TG_TEST_CHAT_ID = '';
 
-    function ogohBlobToBase64(blob) {
-        return new Promise((resolve, reject) => {
-            const reader = new FileReader();
-            reader.onload = () => resolve(reader.result.split(',')[1]);
-            reader.onerror = reject;
-            reader.readAsDataURL(blob);
-        });
+    async function tgApi(method, body) {
+        const resp = await fetch('https://api.telegram.org/bot' + TG_BOT_TOKEN + '/' + method, { method: 'POST', body });
+        const data = await resp.json().catch(() => ({}));
+        if (!data.ok) throw new Error(data.description || ('HTTP ' + resp.status));
+        return data.result;
     }
 
     async function ogohTelegram() {
+        if (!TG_BOT_TOKEN) { alert("TG_BOT_TOKEN yozilmagan (HTML ichida, ogohTelegram yonida)."); return; }
         const tanlangan = ogohRows.filter(r => r.on);
         if (!tanlangan.length) return;
-        const yuboriladi = tanlangan.filter(it => it.ptel);
+        const test = !!TG_TEST_CHAT_ID;
+        const yuboriladi = test ? tanlangan : tanlangan.filter(it => it.tgId);
         const yoq = tanlangan.length - yuboriladi.length;
         if (!yuboriladi.length) {
-            alert("Tanlangan talabalarda ota-ona telefoni topilmadi. Asosiy paneldagi talaba ma'lumotida \"Telefon\" maydonini tekshiring.");
+            alert("Tanlangan talabalarda Telegram ID yo'q (Students sheet, Q ustun — telegram_id).");
             return;
         }
-        let savol = yuboriladi.length + " ta ota-onaga Telegram orqali xat yuboriladi.";
-        if (yoq) savol += "\nOta-ona telefoni yo'q, o'tkazib yuboriladi: " + yoq + " ta.";
+        let savol = test
+            ? "TEST rejimi: " + yuboriladi.length + " ta xat faqat " + TG_TEST_CHAT_ID + " ID'ga yuboriladi."
+            : yuboriladi.length + " ta ota-onaga Telegram orqali xat yuboriladi.";
+        if (yoq) savol += "\nTelegram ID yo'q, o'tkazib yuboriladi: " + yoq + " ta.";
         if (!confirm(savol + "\n\nDavom etasizmi?")) return;
 
         ogohSettingsSave();
@@ -6037,24 +6044,12 @@
                 // Xat ogohlantirish xati bilan bir xil tartibda raqamlanadi (ogohRows indeksi bo'yicha)
                 const idx = ogohRows.indexOf(it);
                 const bytes = await ogohLetterDocx(tplXml, [it], idx, startNum);
-                const blob = new Blob([bytes], { type: DOCX_TYPE });
-                const base64 = await ogohBlobToBase64(blob);
-
-                await fetch(APPS_SCRIPT_URL, { mode: 'no-cors',
-                    method: 'POST',
-                    headers: { 'Content-Type': 'text/plain' }, // CORS preflight'dan qochish uchun
-                    body: JSON.stringify({
-                        action: 'xat_yubor',
-                        kalit: SITE_KALITI,
-                        telefon: it.ptel,
-                        ism: it.name,
-                        fayl_nomi: 'Ogohlantirish_' + ogohFileSafe(it.name) + '_' + dateTag + '.docx',
-                        mime: DOCX_TYPE,
-                        base64: base64,
-                        izoh: `Hurmatli ${it.father || 'ota-ona'}, ${it.name} haqidagi ogohlantirish xati ilova qilindi.`
-                    })
-                });
-                jami++; // no-cors: javob o'qilmaydi; server xatolari Apps Script Executions'da ko'rinadi
+                const fd = new FormData();
+                fd.append('chat_id', test ? TG_TEST_CHAT_ID : it.tgId);
+                fd.append('document', new Blob([bytes], { type: DOCX_TYPE }), 'Ogohlantirish_' + ogohFileSafe(it.name) + '_' + dateTag + '.docx');
+                fd.append('caption', (test ? '[TEST] ' : '') + `Hurmatli ${it.father || 'ota-ona'}, ${it.name} haqidagi ogohlantirish xati ilova qilindi.`);
+                await tgApi('sendDocument', fd);
+                jami++;
             } catch (e) {
                 xatolar.push(`${it.name}: ${e.message || e}`);
             }
@@ -6069,17 +6064,16 @@
         }
     }
 
-    // Oddiy matnli xabar yuborish (fayl emas) — Apps Script'dagi matn_yubor amali orqali
-    async function sendTelegramText(telefon, matn) {
+    // Oddiy matnli xabar yuborish (fayl emas)
+    async function sendTelegramText(chatId, matn) {
         try {
-            await fetch(APPS_SCRIPT_URL, { mode: 'no-cors',
-                method: 'POST',
-                headers: { 'Content-Type': 'text/plain' },
-                body: JSON.stringify({ action: 'matn_yubor', kalit: SITE_KALITI, telefon, matn })
-            });
-            return true; // no-cors: javob o'qilmaydi; xatolar Apps Script Executions'da ko'rinadi
+            const fd = new FormData();
+            fd.append('chat_id', chatId);
+            fd.append('text', matn);
+            await tgApi('sendMessage', fd);
+            return true;
         } catch (e) {
-            alert("Serverga ulanib bo'lmadi: " + (e.message || e));
+            alert("Telegram'ga yuborib bo'lmadi: " + (e.message || e));
             return false;
         }
     }
